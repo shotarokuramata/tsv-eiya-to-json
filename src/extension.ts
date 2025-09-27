@@ -225,6 +225,7 @@ function jsonToTsv(jsonData: any[], originalColumnOrder: string[]): string {
 
 class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 	private originalColumnOrder: string[] = [];
+	private isUpdatingFromWebview = false;
 
 	constructor(private readonly context: vscode.ExtensionContext) {}
 
@@ -255,8 +256,8 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			}
 		}
 
-		// TSVをJSONに変換
-		const tsvContent = document.getText();
+		// TSVをJSONに変換（ファイルシステムから直接読み込み）
+		const tsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
 		const jsonData = convertTsvToJson(tsvContent, columnKeys);
 		
 		// 元の列順序を保存（XMLキーがある場合はそれを使用、なければJSONオブジェクトのキーから取得）
@@ -279,10 +280,25 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 
 		// ウェブビューからのメッセージを監視
 		webviewPanel.webview.onDidReceiveMessage(
-			message => {
+			async message => {
 				switch (message.type) {
 					case 'updateTsv':
-						this.updateTextDocument(document, message.jsonData);
+						this.isUpdatingFromWebview = true;
+						await this.updateTextDocument(document, message.jsonData, webviewPanel);
+						this.isUpdatingFromWebview = false;
+						break;
+					case 'requestLatestData':
+						// 最新データを送信
+						try {
+							const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
+							const latestJsonData = convertTsvToJson(latestTsvContent, columnKeys);
+							webviewPanel.webview.postMessage({
+								type: 'updateJson',
+								jsonData: latestJsonData
+							});
+						} catch (error) {
+							console.error('Error reading latest TSV file:', error);
+						}
 						break;
 				}
 			},
@@ -290,14 +306,48 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			this.context.subscriptions
 		);
 
-		// ドキュメントの変更を監視
+		// ドキュメントの変更を監視（ウェブビューからの変更は除外）
 		const changeDocumentSubscription = vscode.workspace.onDidChangeTextDocument(e => {
-			if (e.document.uri.toString() === document.uri.toString()) {
-				const newJsonData = convertTsvToJson(e.document.getText(), columnKeys);
-				webviewPanel.webview.postMessage({
-					type: 'updateJson',
-					jsonData: newJsonData
-				});
+			if (e.document.uri.toString() === document.uri.toString() && !this.isUpdatingFromWebview) {
+				const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+				let updatedColumnKeys: string[] = [];
+				
+				if (workspaceFolder) {
+					const baseName = path.basename(document.fileName, path.extname(document.fileName));
+					findXmlKeysFile(workspaceFolder.uri.fsPath, baseName).then(xmlFilePath => {
+						if (xmlFilePath) {
+							try {
+								const keysContent = fs.readFileSync(xmlFilePath, 'utf-8');
+								updatedColumnKeys = parseXmlKeys(keysContent);
+							} catch (error) {
+								console.error('Error reading keys file:', error);
+							}
+						}
+						
+						// ファイルシステムから直接読み込み
+						try {
+							const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
+							const newJsonData = convertTsvToJson(latestTsvContent, updatedColumnKeys);
+							webviewPanel.webview.postMessage({
+								type: 'updateJson',
+								jsonData: newJsonData
+							});
+						} catch (error) {
+							console.error('Error reading TSV file:', error);
+						}
+					});
+				} else {
+					try {
+						const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
+						const newJsonData = convertTsvToJson(latestTsvContent, columnKeys);
+						webviewPanel.webview.postMessage({
+							type: 'updateJson',
+							jsonData: newJsonData
+						});
+					} catch (error) {
+						console.error('Error reading TSV file:', error);
+					}
+				}
 			}
 		});
 
@@ -306,7 +356,7 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 		});
 	}
 
-	private getHtmlForWebview(_webview: vscode.Webview, jsonData: any[]): string {
+	private getHtmlForWebview(_webview: vscode.Webview, _jsonData: any[]): string {
 		return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -357,20 +407,9 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			flex: 1;
 			position: relative;
 		}
-		#jsonEditor {
+		#monacoEditor {
 			width: 100%;
 			height: 100%;
-			font-family: var(--vscode-editor-font-family), 'Courier New', monospace;
-			font-size: var(--vscode-editor-font-size, 14px);
-			background-color: var(--vscode-editor-background);
-			color: var(--vscode-editor-foreground);
-			border: none;
-			padding: 20px;
-			resize: none;
-			outline: none;
-			box-sizing: border-box;
-			line-height: 1.5;
-			tab-size: 2;
 		}
 		.status {
 			position: absolute;
@@ -396,12 +435,6 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			color: var(--vscode-inputValidation-errorForeground);
 			border: 1px solid var(--vscode-inputValidation-errorBorder);
 		}
-		/* JSON syntax highlighting via CSS */
-		.json-string { color: var(--vscode-debugTokenExpression-string); }
-		.json-number { color: var(--vscode-debugTokenExpression-number); }
-		.json-boolean { color: var(--vscode-debugTokenExpression-boolean); }
-		.json-null { color: var(--vscode-debugTokenExpression-name); }
-		.json-key { color: var(--vscode-debugTokenExpression-name); }
 	</style>
 </head>
 <body>
@@ -414,14 +447,57 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 	</div>
 	<div class="editor-container">
 		<div class="status" id="status"></div>
-		<textarea id="jsonEditor" placeholder="JSON data will appear here..." spellcheck="false">${JSON.stringify(jsonData, null, 2)}</textarea>
+		<div id="monacoEditor"></div>
 	</div>
+	
+	<script src="https://unpkg.com/monaco-editor@0.45.0/min/vs/loader.js"></script>
 
 	<script>
 		const vscode = acquireVsCodeApi();
+		let monacoEditor = null;
+		
+		// Monaco Editor の初期化
+		require.config({ paths: { vs: 'https://unpkg.com/monaco-editor@0.45.0/min/vs' } });
+		require(['vs/editor/editor.main'], function () {
+			// VSCodeのテーマに合わせる
+			const isDark = document.body.getAttribute('data-vscode-theme-kind') === 'vscode-dark';
+			
+			monacoEditor = monaco.editor.create(document.getElementById('monacoEditor'), {
+				value: '', // 初期値は空にして後で設定
+				language: 'json',
+				theme: isDark ? 'vs-dark' : 'vs',
+				automaticLayout: true,
+				fontSize: 14,
+				fontFamily: 'var(--vscode-editor-font-family, "Courier New", monospace)',
+				tabSize: 2,
+				insertSpaces: true,
+				formatOnPaste: true,
+				formatOnType: true,
+				minimap: { enabled: false },
+				scrollBeyondLastLine: false,
+				wordWrap: 'on',
+				lineNumbers: 'on',
+				folding: true,
+				bracketPairColorization: { enabled: true }
+			});
+			
+			// 初期化完了後に最新データをリクエスト
+			vscode.postMessage({ type: 'requestLatestData' });
+			
+			// キーボードショートカット
+			monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, function() {
+				updateTsv();
+			});
+			
+			monacoEditor.addCommand(monaco.KeyMod.Alt | monaco.KeyMod.Shift | monaco.KeyCode.KeyF, function() {
+				formatJson();
+			});
+		});
 		
 		function updateTsv() {
-			const jsonText = document.getElementById('jsonEditor').value;
+			if (!monacoEditor) return;
+			
+			const jsonText = monacoEditor.getValue();
 			try {
 				const jsonData = JSON.parse(jsonText);
 				vscode.postMessage({
@@ -434,38 +510,13 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			}
 		}
 		
-		// キーボードショートカット
-		document.addEventListener('keydown', function(event) {
-			// Ctrl+S / Cmd+S で保存
-			if ((event.ctrlKey || event.metaKey) && event.key === 's') {
-				event.preventDefault();
-				updateTsv();
-			}
-			// Alt+Shift+F でフォーマット
-			else if (event.altKey && event.shiftKey && event.key === 'F') {
-				event.preventDefault();
-				formatJson();
-			}
-		});
-		
-		// エディタのタブサイズとインデント設定
-		const editor = document.getElementById('jsonEditor');
-		editor.addEventListener('keydown', function(event) {
-			// Tabキーでスペース2個を挿入
-			if (event.key === 'Tab') {
-				event.preventDefault();
-				const start = this.selectionStart;
-				const end = this.selectionEnd;
-				this.value = this.value.substring(0, start) + '  ' + this.value.substring(end);
-				this.selectionStart = this.selectionEnd = start + 2;
-			}
-		});
-		
 		function formatJson() {
-			const jsonText = document.getElementById('jsonEditor').value;
+			if (!monacoEditor) return;
+			
+			const jsonText = monacoEditor.getValue();
 			try {
 				const jsonData = JSON.parse(jsonText);
-				document.getElementById('jsonEditor').value = JSON.stringify(jsonData, null, 2);
+				monacoEditor.setValue(JSON.stringify(jsonData, null, 2));
 				showStatus('JSON formatted', 'success');
 			} catch (error) {
 				showStatus('Invalid JSON: ' + error.message, 'error');
@@ -489,26 +540,18 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			const message = event.data;
 			switch (message.type) {
 				case 'updateJson':
-					document.getElementById('jsonEditor').value = JSON.stringify(message.jsonData, null, 2);
+					if (monacoEditor) {
+						monacoEditor.setValue(JSON.stringify(message.jsonData, null, 2));
+					}
 					break;
 			}
-		});
-		
-		// オプション: リアルタイム保存（1秒後に自動保存）
-		let saveTimeout;
-		document.getElementById('jsonEditor').addEventListener('input', function() {
-			clearTimeout(saveTimeout);
-			saveTimeout = setTimeout(() => {
-				// 自動保存は一時的に無効化（手動保存のみ）
-				// updateTsv();
-			}, 1000);
 		});
 	</script>
 </body>
 </html>`;
 	}
 
-	private updateTextDocument(document: vscode.TextDocument, jsonData: any[]): void {
+	private async updateTextDocument(document: vscode.TextDocument, jsonData: any[], webviewPanel?: vscode.WebviewPanel): Promise<void> {
 		const edit = new vscode.WorkspaceEdit();
 		const tsvContent = jsonToTsv(jsonData, this.originalColumnOrder);
 		edit.replace(
@@ -516,7 +559,26 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			new vscode.Range(0, 0, document.lineCount, 0),
 			tsvContent
 		);
-		vscode.workspace.applyEdit(edit);
+		
+		// 編集を適用してファイルを保存
+		const success = await vscode.workspace.applyEdit(edit);
+		if (success) {
+			await document.save();
+			
+			// 保存後、ファイルシステムから最新データを読み込んでウェブビューに反映
+			if (webviewPanel) {
+				try {
+					const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
+					const updatedJsonData = convertTsvToJson(latestTsvContent, this.originalColumnOrder);
+					webviewPanel.webview.postMessage({
+						type: 'updateJson',
+						jsonData: updatedJsonData
+					});
+				} catch (error) {
+					console.error('Error reading updated TSV file:', error);
+				}
+			}
+		}
 	}
 }
 
