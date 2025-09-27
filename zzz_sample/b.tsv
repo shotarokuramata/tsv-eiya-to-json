@@ -1,0 +1,10 @@
+太郎	25	85	{"department":"engineering","level":"senior"}	{"skills":["rust","python"],"location":{"city":"tokyo","country":"japan"}}
+花子	30	90	{"department":"design","level":"lead"}	{"skills":["figma","photoshop","illustrator"],"location":{"city":"osaka","country":"japan"}}
+John	28	76	{"department":"marketing","level":"junior"}	{"skills":["analytics","seo"],"location":{"city":"new york","country":"usa"}}
+山田	35	88	{"department":"engineering","level":"manager"}	{"skills":["go","kubernetes","docker"],"projects":[{"name":"api-v2","status":"completed"},{"name":"microservices","status":"in-progress"}]}
+Alice	22	92	{"department":"design","level":"intern"}	{"skills":["sketch","css"],"education":{"university":"mit","degree":"computer science","gpa":3.8}}
+佐藤	40	83	{"department":"sales","level":"director"}	{"skills":["negotiation","crm"],"team":{"size":12,"regions":["asia","europe"],"performance":{"q1":120,"q2":135,"q3":142}}}
+Bob	33	79	{"department":"engineering","level":"senior"}	{"skills":["javascript","react","node"],"certifications":["aws","gcp"],"projects":[{"name":"frontend-rewrite","status":"completed","team":["alice","charlie"]},{"name":"api-gateway","status":"planning","timeline":{"start":"2024-01-15","end":"2024-06-30"}}]}
+田中	27	91	{"department":"product","level":"manager"}	{"skills":["roadmap","analytics"],"products":[{"name":"mobile-app","users":50000,"revenue":{"monthly":25000,"growth":0.15}},{"name":"web-platform","users":120000,"revenue":{"monthly":75000,"growth":0.08}}]}
+Emily	29	86	{"department":"hr","level":"specialist"}	{"skills":["recruiting","training"],"initiatives":[{"name":"diversity-program","status":"active","participants":45},{"name":"remote-work-policy","status":"draft","stakeholders":["legal","it","facilities"]}]}
+鈴木	45	88	{"department":"finance","level":"vp"}	{"skills":["analysis","strategy"],"budgets":[{"department":"engineering","q4":2500000,"allocation":{"salaries":0.7,"infrastructure":0.2,"tools":0.1}},{"department":"marketing","q4":800000,"allocation":{"advertising":0.6,"events":0.3,"content":0.1}}]}

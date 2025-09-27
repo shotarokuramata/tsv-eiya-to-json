@@ -6,6 +6,11 @@ import * as path from 'path';
 export function activate(context: vscode.ExtensionContext) {
 	console.log('Congratulations, your extension "tsv-eiya-to-json" is now active!');
 	
+	// カスタムエディタの登録
+	const provider = new TsvJsonEditorProvider(context);
+	const customEditorDisposable = vscode.window.registerCustomEditorProvider('tsv-eiya-to-json.tsvEditor', provider);
+	context.subscriptions.push(customEditorDisposable);
+	
 	const disposable = vscode.commands.registerCommand('tsv-eiya-to-json.convertTsvToJson', async () => {
 		try {
 			// 現在のエディタを取得
@@ -35,8 +40,30 @@ export function activate(context: vscode.ExtensionContext) {
 			// 現在のドキュメントのTSV内容を取得
 			const tsvContent = activeEditor.document.getText();
 			
+			// キー設定ファイルを探す
+			const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+			let columnKeys: string[] = [];
+			
+			if (workspaceFolder) {
+				// 現在のファイル名を取得
+				const currentFileName = activeEditor.document.fileName;
+				const baseName = path.basename(currentFileName, path.extname(currentFileName));
+				
+				// 対応するXMLファイルを検索
+				const xmlFilePath = await findXmlKeysFile(workspaceFolder.uri.fsPath, baseName);
+				
+				if (xmlFilePath) {
+					try {
+						const keysContent = fs.readFileSync(xmlFilePath, 'utf-8');
+						columnKeys = parseXmlKeys(keysContent);
+					} catch (error) {
+						vscode.window.showWarningMessage(`Error reading keys file: ${error}`);
+					}
+				}
+			}
+			
 			// TSVをJSONに変換
-			const jsonData = convertTsvToJson(tsvContent);
+			const jsonData = convertTsvToJson(tsvContent, columnKeys);
 			const jsonString = JSON.stringify(jsonData, null, 2);
 			
 			// 新しいドキュメントでJSON表示
@@ -57,20 +84,328 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(disposable);
 }
 
-function convertTsvToJson(tsvContent: string): any[] {
+async function findXmlKeysFile(workspacePath: string, baseName: string): Promise<string | null> {
+	// 検索パターン: baseName.xml, baseName-keys.xml, keys-baseName.xml
+	const possibleNames = [
+		`${baseName}.xml`,
+		`${baseName}-keys.xml`,
+		`keys-${baseName}.xml`
+	];
+	
+	// ワークスペース内を再帰的に検索
+	async function searchDirectory(dir: string): Promise<string | null> {
+		try {
+			const entries = fs.readdirSync(dir, { withFileTypes: true });
+			
+			// まず現在のディレクトリで対象ファイルを検索
+			for (const name of possibleNames) {
+				const filePath = path.join(dir, name);
+				if (fs.existsSync(filePath)) {
+					return filePath;
+				}
+			}
+			
+			// サブディレクトリを検索
+			for (const entry of entries) {
+				if (entry.isDirectory() && !entry.name.startsWith('.')) {
+					const result = await searchDirectory(path.join(dir, entry.name));
+					if (result) {
+						return result;
+					}
+				}
+			}
+		} catch (error) {
+			// ディレクトリアクセスエラーは無視
+		}
+		
+		return null;
+	}
+	
+	return await searchDirectory(workspacePath);
+}
+
+export function parseXmlKeys(xmlContent: string): string[] {
+	const keys: string[] = [];
+	// 簡単なXMLパース（<key>値</key>形式を想定）
+	const keyMatches = xmlContent.match(/<key[^>]*>(.*?)<\/key>/g);
+	if (keyMatches) {
+		keyMatches.forEach(match => {
+			const value = match.replace(/<key[^>]*>(.*?)<\/key>/, '$1').trim();
+			keys.push(value);
+		});
+	}
+	return keys;
+}
+
+export function convertTsvToJson(tsvContent: string, columnKeys: string[] = []): any[] {
 	const lines = tsvContent.trim().split('\n');
-	if (lines.length === 0) {
+	if (lines.length === 0 || (lines.length === 1 && lines[0] === '')) {
 		return [];
 	}
 	
-	// すべての行をデータとして処理（ヘッダーなし）
+	// すべての行をオブジェクトとして処理
 	const jsonData = [];
 	for (let i = 0; i < lines.length; i++) {
 		const values = lines[i].split('\t');
-		jsonData.push(values.map(value => value.trim()));
+		const rowObject: any = {};
+		
+		values.forEach((value, index) => {
+			const trimmedValue = value.trim();
+			let parsedValue: any = trimmedValue;
+			
+			// JSON文字列かどうかチェックしてパース
+			if (trimmedValue.startsWith('{') || trimmedValue.startsWith('[')) {
+				try {
+					parsedValue = JSON.parse(trimmedValue);
+				} catch (e) {
+					// JSONパースに失敗した場合は文字列のまま
+					parsedValue = trimmedValue;
+				}
+			} else if (!isNaN(Number(trimmedValue)) && trimmedValue !== '') {
+				// 数値の場合は数値に変換
+				parsedValue = Number(trimmedValue);
+			}
+			
+			// キー名を決定（外部ファイルから取得、なければcol{index}）
+			const keyName = columnKeys[index] || `col${index}`;
+			rowObject[keyName] = parsedValue;
+		});
+		
+		jsonData.push(rowObject);
 	}
 	
 	return jsonData;
+}
+
+function jsonToTsv(jsonData: any[], originalColumnOrder: string[]): string {
+	if (jsonData.length === 0) {
+		return '';
+	}
+	
+	const lines: string[] = [];
+	for (const row of jsonData) {
+		const values: string[] = [];
+		
+		// 元の列順序を保持
+		for (const key of originalColumnOrder) {
+			let value = row[key];
+			if (typeof value === 'object' && value !== null) {
+				value = JSON.stringify(value);
+			} else if (typeof value === 'number') {
+				value = value.toString();
+			}
+			values.push(value || '');
+		}
+		
+		lines.push(values.join('\t'));
+	}
+	
+	return lines.join('\n');
+}
+
+class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
+	private originalColumnOrder: string[] = [];
+
+	constructor(private readonly context: vscode.ExtensionContext) {}
+
+	public async resolveCustomTextEditor(
+		document: vscode.TextDocument,
+		webviewPanel: vscode.WebviewPanel,
+		_token: vscode.CancellationToken
+	): Promise<void> {
+		webviewPanel.webview.options = {
+			enableScripts: true,
+		};
+
+		// XMLキーファイルを検索
+		const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+		let columnKeys: string[] = [];
+		
+		if (workspaceFolder) {
+			const baseName = path.basename(document.fileName, path.extname(document.fileName));
+			const xmlFilePath = await findXmlKeysFile(workspaceFolder.uri.fsPath, baseName);
+			
+			if (xmlFilePath) {
+				try {
+					const keysContent = fs.readFileSync(xmlFilePath, 'utf-8');
+					columnKeys = parseXmlKeys(keysContent);
+				} catch (error) {
+					console.error('Error reading keys file:', error);
+				}
+			}
+		}
+
+		// TSVをJSONに変換
+		const tsvContent = document.getText();
+		const jsonData = convertTsvToJson(tsvContent, columnKeys);
+		
+		// 元の列順序を保存（XMLキーがある場合はそれを使用、なければJSONオブジェクトのキーから取得）
+		if (columnKeys.length > 0) {
+			this.originalColumnOrder = columnKeys;
+		} else if (jsonData.length > 0) {
+			this.originalColumnOrder = Object.keys(jsonData[0]).sort((a, b) => {
+				// col0, col1... の順序を保つ
+				const aNum = a.match(/^col(\d+)$/);
+				const bNum = b.match(/^col(\d+)$/);
+				if (aNum && bNum) {
+					return parseInt(aNum[1]) - parseInt(bNum[1]);
+				}
+				return a.localeCompare(b);
+			});
+		}
+
+		// ウェブビューのHTMLを設定
+		webviewPanel.webview.html = this.getHtmlForWebview(webviewPanel.webview, jsonData);
+
+		// ウェブビューからのメッセージを監視
+		webviewPanel.webview.onDidReceiveMessage(
+			message => {
+				switch (message.type) {
+					case 'updateTsv':
+						this.updateTextDocument(document, message.jsonData);
+						break;
+				}
+			},
+			undefined,
+			this.context.subscriptions
+		);
+
+		// ドキュメントの変更を監視
+		const changeDocumentSubscription = vscode.workspace.onDidChangeTextDocument(e => {
+			if (e.document.uri.toString() === document.uri.toString()) {
+				const newJsonData = convertTsvToJson(e.document.getText(), columnKeys);
+				webviewPanel.webview.postMessage({
+					type: 'updateJson',
+					jsonData: newJsonData
+				});
+			}
+		});
+
+		webviewPanel.onDidDispose(() => {
+			changeDocumentSubscription.dispose();
+		});
+	}
+
+	private getHtmlForWebview(_webview: vscode.Webview, jsonData: any[]): string {
+		return `<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>TSV JSON Editor</title>
+	<style>
+		body {
+			font-family: var(--vscode-font-family);
+			color: var(--vscode-foreground);
+			background-color: var(--vscode-editor-background);
+			padding: 20px;
+		}
+		textarea {
+			width: 100%;
+			height: 500px;
+			font-family: 'Courier New', monospace;
+			background-color: var(--vscode-input-background);
+			color: var(--vscode-input-foreground);
+			border: 1px solid var(--vscode-input-border);
+			padding: 10px;
+			resize: vertical;
+		}
+		button {
+			background-color: var(--vscode-button-background);
+			color: var(--vscode-button-foreground);
+			border: none;
+			padding: 8px 16px;
+			margin: 10px 5px;
+			cursor: pointer;
+		}
+		button:hover {
+			background-color: var(--vscode-button-hoverBackground);
+		}
+		.status {
+			margin: 10px 0;
+			padding: 5px;
+			border-radius: 3px;
+		}
+		.success {
+			background-color: var(--vscode-inputValidation-infoBackground);
+			color: var(--vscode-inputValidation-infoForeground);
+		}
+		.error {
+			background-color: var(--vscode-inputValidation-errorBackground);
+			color: var(--vscode-inputValidation-errorForeground);
+		}
+	</style>
+</head>
+<body>
+	<h2>TSV JSON Editor</h2>
+	<div class="status" id="status"></div>
+	<textarea id="jsonEditor" placeholder="JSON data will appear here...">${JSON.stringify(jsonData, null, 2)}</textarea>
+	<div>
+		<button onclick="updateTsv()">Update TSV</button>
+		<button onclick="formatJson()">Format JSON</button>
+	</div>
+
+	<script>
+		const vscode = acquireVsCodeApi();
+		
+		function updateTsv() {
+			const jsonText = document.getElementById('jsonEditor').value;
+			try {
+				const jsonData = JSON.parse(jsonText);
+				vscode.postMessage({
+					type: 'updateTsv',
+					jsonData: jsonData
+				});
+				showStatus('TSV updated successfully', 'success');
+			} catch (error) {
+				showStatus('Invalid JSON: ' + error.message, 'error');
+			}
+		}
+		
+		function formatJson() {
+			const jsonText = document.getElementById('jsonEditor').value;
+			try {
+				const jsonData = JSON.parse(jsonText);
+				document.getElementById('jsonEditor').value = JSON.stringify(jsonData, null, 2);
+				showStatus('JSON formatted', 'success');
+			} catch (error) {
+				showStatus('Invalid JSON: ' + error.message, 'error');
+			}
+		}
+		
+		function showStatus(message, type) {
+			const status = document.getElementById('status');
+			status.textContent = message;
+			status.className = 'status ' + type;
+			setTimeout(() => {
+				status.textContent = '';
+				status.className = 'status';
+			}, 3000);
+		}
+		
+		window.addEventListener('message', event => {
+			const message = event.data;
+			switch (message.type) {
+				case 'updateJson':
+					document.getElementById('jsonEditor').value = JSON.stringify(message.jsonData, null, 2);
+					break;
+			}
+		});
+	</script>
+</body>
+</html>`;
+	}
+
+	private updateTextDocument(document: vscode.TextDocument, jsonData: any[]): void {
+		const edit = new vscode.WorkspaceEdit();
+		const tsvContent = jsonToTsv(jsonData, this.originalColumnOrder);
+		edit.replace(
+			document.uri,
+			new vscode.Range(0, 0, document.lineCount, 0),
+			tsvContent
+		);
+		vscode.workspace.applyEdit(edit);
+	}
 }
 
 export function deactivate() {}

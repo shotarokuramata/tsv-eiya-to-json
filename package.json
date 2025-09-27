@@ -19,6 +19,18 @@
         "command": "tsv-eiya-to-json.convertTsvToJson",
         "title": "Convert TSV to JSON"
       }
+    ],
+    "customEditors": [
+      {
+        "viewType": "tsv-eiya-to-json.tsvEditor",
+        "displayName": "TSV JSON Editor",
+        "selector": [
+          {
+            "filenamePattern": "*.tsv"
+          }
+        ],
+        "priority": "option"
+      }
     ]
   },
   "scripts": {
