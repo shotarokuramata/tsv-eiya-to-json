@@ -318,51 +318,103 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			font-family: var(--vscode-font-family);
 			color: var(--vscode-foreground);
 			background-color: var(--vscode-editor-background);
-			padding: 20px;
+			padding: 0;
+			margin: 0;
+			height: 100vh;
+			display: flex;
+			flex-direction: column;
 		}
-		textarea {
-			width: 100%;
-			height: 500px;
-			font-family: 'Courier New', monospace;
-			background-color: var(--vscode-input-background);
-			color: var(--vscode-input-foreground);
-			border: 1px solid var(--vscode-input-border);
-			padding: 10px;
-			resize: vertical;
+		.header {
+			padding: 10px 20px;
+			background-color: var(--vscode-titleBar-activeBackground);
+			border-bottom: 1px solid var(--vscode-panel-border);
+			display: flex;
+			justify-content: space-between;
+			align-items: center;
+		}
+		.header h2 {
+			margin: 0;
+			font-size: 14px;
+			font-weight: 600;
+		}
+		.buttons {
+			display: flex;
+			gap: 8px;
 		}
 		button {
 			background-color: var(--vscode-button-background);
 			color: var(--vscode-button-foreground);
 			border: none;
-			padding: 8px 16px;
-			margin: 10px 5px;
+			padding: 6px 12px;
+			font-size: 12px;
 			cursor: pointer;
+			border-radius: 2px;
 		}
 		button:hover {
 			background-color: var(--vscode-button-hoverBackground);
 		}
+		.editor-container {
+			flex: 1;
+			position: relative;
+		}
+		#jsonEditor {
+			width: 100%;
+			height: 100%;
+			font-family: var(--vscode-editor-font-family), 'Courier New', monospace;
+			font-size: var(--vscode-editor-font-size, 14px);
+			background-color: var(--vscode-editor-background);
+			color: var(--vscode-editor-foreground);
+			border: none;
+			padding: 20px;
+			resize: none;
+			outline: none;
+			box-sizing: border-box;
+			line-height: 1.5;
+			tab-size: 2;
+		}
 		.status {
-			margin: 10px 0;
-			padding: 5px;
-			border-radius: 3px;
+			position: absolute;
+			top: 10px;
+			right: 20px;
+			padding: 8px 12px;
+			border-radius: 4px;
+			font-size: 12px;
+			z-index: 1000;
+			opacity: 0;
+			transition: opacity 0.3s ease;
+		}
+		.status.show {
+			opacity: 1;
 		}
 		.success {
 			background-color: var(--vscode-inputValidation-infoBackground);
 			color: var(--vscode-inputValidation-infoForeground);
+			border: 1px solid var(--vscode-inputValidation-infoBorder);
 		}
 		.error {
 			background-color: var(--vscode-inputValidation-errorBackground);
 			color: var(--vscode-inputValidation-errorForeground);
+			border: 1px solid var(--vscode-inputValidation-errorBorder);
 		}
+		/* JSON syntax highlighting via CSS */
+		.json-string { color: var(--vscode-debugTokenExpression-string); }
+		.json-number { color: var(--vscode-debugTokenExpression-number); }
+		.json-boolean { color: var(--vscode-debugTokenExpression-boolean); }
+		.json-null { color: var(--vscode-debugTokenExpression-name); }
+		.json-key { color: var(--vscode-debugTokenExpression-name); }
 	</style>
 </head>
 <body>
-	<h2>TSV JSON Editor</h2>
-	<div class="status" id="status"></div>
-	<textarea id="jsonEditor" placeholder="JSON data will appear here...">${JSON.stringify(jsonData, null, 2)}</textarea>
-	<div>
-		<button onclick="updateTsv()">Update TSV</button>
-		<button onclick="formatJson()">Format JSON</button>
+	<div class="header">
+		<h2>TSV JSON Editor</h2>
+		<div class="buttons">
+			<button onclick="formatJson()" title="Format JSON (Alt+Shift+F)">Format</button>
+			<button onclick="updateTsv()" title="Save to TSV (Ctrl+S)">Save</button>
+		</div>
+	</div>
+	<div class="editor-container">
+		<div class="status" id="status"></div>
+		<textarea id="jsonEditor" placeholder="JSON data will appear here..." spellcheck="false">${JSON.stringify(jsonData, null, 2)}</textarea>
 	</div>
 
 	<script>
@@ -382,11 +434,30 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			}
 		}
 		
-		// Ctrl+S / Cmd+S での保存機能
+		// キーボードショートカット
 		document.addEventListener('keydown', function(event) {
+			// Ctrl+S / Cmd+S で保存
 			if ((event.ctrlKey || event.metaKey) && event.key === 's') {
 				event.preventDefault();
 				updateTsv();
+			}
+			// Alt+Shift+F でフォーマット
+			else if (event.altKey && event.shiftKey && event.key === 'F') {
+				event.preventDefault();
+				formatJson();
+			}
+		});
+		
+		// エディタのタブサイズとインデント設定
+		const editor = document.getElementById('jsonEditor');
+		editor.addEventListener('keydown', function(event) {
+			// Tabキーでスペース2個を挿入
+			if (event.key === 'Tab') {
+				event.preventDefault();
+				const start = this.selectionStart;
+				const end = this.selectionEnd;
+				this.value = this.value.substring(0, start) + '  ' + this.value.substring(end);
+				this.selectionStart = this.selectionEnd = start + 2;
 			}
 		});
 		
@@ -404,11 +475,14 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 		function showStatus(message, type) {
 			const status = document.getElementById('status');
 			status.textContent = message;
-			status.className = 'status ' + type;
+			status.className = 'status ' + type + ' show';
 			setTimeout(() => {
-				status.textContent = '';
-				status.className = 'status';
-			}, 3000);
+				status.className = 'status ' + type;
+				setTimeout(() => {
+					status.textContent = '';
+					status.className = 'status';
+				}, 300);
+			}, 2500);
 		}
 		
 		window.addEventListener('message', event => {
