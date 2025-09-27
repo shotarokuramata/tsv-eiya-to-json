@@ -11,6 +11,26 @@ export function activate(context: vscode.ExtensionContext) {
 	const customEditorDisposable = vscode.window.registerCustomEditorProvider('tsv-eiya-to-json.tsvEditor', provider);
 	context.subscriptions.push(customEditorDisposable);
 	
+	// JSON Editor で開くコマンド
+	const openJsonEditorDisposable = vscode.commands.registerCommand('tsv-eiya-to-json.openJsonEditor', async (uri?: vscode.Uri) => {
+		// 現在のエディタまたは渡されたURIからファイルを取得
+		const targetUri = uri || vscode.window.activeTextEditor?.document.uri;
+		if (!targetUri) {
+			vscode.window.showErrorMessage('No TSV file selected');
+			return;
+		}
+
+		// TSVファイルかチェック
+		if (!targetUri.fsPath.endsWith('.tsv')) {
+			vscode.window.showErrorMessage('Please select a TSV file');
+			return;
+		}
+
+		// カスタムエディタで開く
+		await vscode.commands.executeCommand('vscode.openWith', targetUri, 'tsv-eiya-to-json.tsvEditor');
+	});
+	context.subscriptions.push(openJsonEditorDisposable);
+
 	const disposable = vscode.commands.registerCommand('tsv-eiya-to-json.convertTsvToJson', async () => {
 		try {
 			// 現在のエディタを取得
@@ -362,6 +382,14 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			}
 		}
 		
+		// Ctrl+S / Cmd+S での保存機能
+		document.addEventListener('keydown', function(event) {
+			if ((event.ctrlKey || event.metaKey) && event.key === 's') {
+				event.preventDefault();
+				updateTsv();
+			}
+		});
+		
 		function formatJson() {
 			const jsonText = document.getElementById('jsonEditor').value;
 			try {
@@ -390,6 +418,16 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 					document.getElementById('jsonEditor').value = JSON.stringify(message.jsonData, null, 2);
 					break;
 			}
+		});
+		
+		// オプション: リアルタイム保存（1秒後に自動保存）
+		let saveTimeout;
+		document.getElementById('jsonEditor').addEventListener('input', function() {
+			clearTimeout(saveTimeout);
+			saveTimeout = setTimeout(() => {
+				// 自動保存は一時的に無効化（手動保存のみ）
+				// updateTsv();
+			}, 1000);
 		});
 	</script>
 </body>

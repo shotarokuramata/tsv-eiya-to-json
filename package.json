@@ -18,6 +18,11 @@
       {
         "command": "tsv-eiya-to-json.convertTsvToJson",
         "title": "Convert TSV to JSON"
+      },
+      {
+        "command": "tsv-eiya-to-json.openJsonEditor",
+        "title": "Open as JSON Editor",
+        "icon": "$(json)"
       }
     ],
     "customEditors": [
@@ -31,7 +36,16 @@
         ],
         "priority": "option"
       }
-    ]
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "tsv-eiya-to-json.openJsonEditor",
+          "when": "resourceExtname == .tsv",
+          "group": "navigation"
+        }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "pnpm run package",
