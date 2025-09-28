@@ -226,6 +226,7 @@ function jsonToTsv(jsonData: any[], originalColumnOrder: string[]): string {
 class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 	private originalColumnOrder: string[] = [];
 	private isUpdatingFromWebview = false;
+	private currentXmlFile: string | null = null;
 
 	constructor(private readonly context: vscode.ExtensionContext) {}
 
@@ -250,6 +251,7 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 				try {
 					const keysContent = fs.readFileSync(xmlFilePath, 'utf-8');
 					columnKeys = parseXmlKeys(keysContent);
+					this.currentXmlFile = xmlFilePath; // 現在のXMLファイルを記録
 				} catch (error) {
 					console.error('Error reading keys file:', error);
 				}
@@ -291,13 +293,52 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 						// 最新データを送信
 						try {
 							const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
-							const latestJsonData = convertTsvToJson(latestTsvContent, columnKeys);
+							const currentKeys = this.currentXmlFile ? parseXmlKeys(fs.readFileSync(this.currentXmlFile, 'utf-8')) : [];
+							const latestJsonData = convertTsvToJson(latestTsvContent, currentKeys);
+							this.originalColumnOrder = currentKeys.length > 0 ? currentKeys : this.originalColumnOrder;
 							webviewPanel.webview.postMessage({
 								type: 'updateJson',
 								jsonData: latestJsonData
 							});
 						} catch (error) {
 							console.error('Error reading latest TSV file:', error);
+						}
+						break;
+					case 'requestXmlFiles':
+						// 利用可能なXMLファイル一覧を送信
+						try {
+							const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+							if (workspaceFolder) {
+								const xmlFiles = await this.findAllXmlFiles(workspaceFolder.uri.fsPath);
+								webviewPanel.webview.postMessage({
+									type: 'xmlFiles',
+									xmlFiles: xmlFiles
+								});
+							}
+						} catch (error) {
+							console.error('Error finding XML files:', error);
+						}
+						break;
+					case 'changeXmlMapping':
+						// XMLマッピングを変更
+						try {
+							this.currentXmlFile = message.xmlFile || null;
+							const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
+							const newKeys = this.currentXmlFile ? parseXmlKeys(fs.readFileSync(this.currentXmlFile, 'utf-8')) : [];
+							const newJsonData = convertTsvToJson(latestTsvContent, newKeys);
+							this.originalColumnOrder = newKeys.length > 0 ? newKeys : this.generateDefaultKeys(latestTsvContent);
+							webviewPanel.webview.postMessage({
+								type: 'updateJson',
+								jsonData: newJsonData
+							});
+							// マッピング変更成功（ウェブビューにメッセージを送信）
+							webviewPanel.webview.postMessage({
+								type: 'showStatus',
+								message: 'Mapping changed successfully',
+								statusType: 'success'
+							});
+						} catch (error) {
+							console.error('Error changing XML mapping:', error);
 						}
 						break;
 				}
@@ -387,6 +428,28 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			font-size: 14px;
 			font-weight: 600;
 		}
+		.controls {
+			display: flex;
+			align-items: center;
+			gap: 20px;
+		}
+		.xml-selector {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+		}
+		.xml-selector label {
+			font-size: 12px;
+			color: var(--vscode-foreground);
+		}
+		.xml-selector select {
+			background-color: var(--vscode-dropdown-background);
+			color: var(--vscode-dropdown-foreground);
+			border: 1px solid var(--vscode-dropdown-border);
+			padding: 4px 8px;
+			font-size: 12px;
+			border-radius: 2px;
+		}
 		.buttons {
 			display: flex;
 			gap: 8px;
@@ -440,9 +503,17 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 <body>
 	<div class="header">
 		<h2>TSV JSON Editor</h2>
-		<div class="buttons">
-			<button onclick="formatJson()" title="Format JSON (Alt+Shift+F)">Format</button>
-			<button onclick="updateTsv()" title="Save to TSV (Ctrl+S)">Save</button>
+		<div class="controls">
+			<div class="xml-selector">
+				<label for="xmlSelect">Key mapping:</label>
+				<select id="xmlSelect" onchange="changeXmlMapping()">
+					<option value="">No mapping (col0, col1, ...)</option>
+				</select>
+			</div>
+			<div class="buttons">
+				<button onclick="formatJson()" title="Format JSON (Alt+Shift+F)">Format</button>
+				<button onclick="updateTsv()" title="Save to TSV (Ctrl+S)">Save</button>
+			</div>
 		</div>
 	</div>
 	<div class="editor-container">
@@ -481,8 +552,9 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 				bracketPairColorization: { enabled: true }
 			});
 			
-			// 初期化完了後に最新データをリクエスト
+			// 初期化完了後に最新データと利用可能なXMLファイル一覧をリクエスト
 			vscode.postMessage({ type: 'requestLatestData' });
+			vscode.postMessage({ type: 'requestXmlFiles' });
 			
 			// キーボードショートカット
 			monacoEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, function() {
@@ -536,6 +608,14 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 			}, 2500);
 		}
 		
+		function changeXmlMapping() {
+			const selectedXml = document.getElementById('xmlSelect').value;
+			vscode.postMessage({
+				type: 'changeXmlMapping',
+				xmlFile: selectedXml
+			});
+		}
+		
 		window.addEventListener('message', event => {
 			const message = event.data;
 			switch (message.type) {
@@ -543,6 +623,26 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 					if (monacoEditor) {
 						monacoEditor.setValue(JSON.stringify(message.jsonData, null, 2));
 					}
+					break;
+				case 'xmlFiles':
+					const xmlSelect = document.getElementById('xmlSelect');
+					// 既存のオプションをクリア（最初のデフォルトオプション以外）
+					while (xmlSelect.children.length > 1) {
+						xmlSelect.removeChild(xmlSelect.lastChild);
+					}
+					// XMLファイルオプションを追加
+					message.xmlFiles.forEach(xmlFile => {
+						const option = document.createElement('option');
+						option.value = xmlFile.path;
+						option.textContent = xmlFile.name;
+						if (xmlFile.isActive) {
+							option.selected = true;
+						}
+						xmlSelect.appendChild(option);
+					});
+					break;
+				case 'showStatus':
+					showStatus(message.message, message.statusType);
 					break;
 			}
 		});
@@ -579,6 +679,51 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 				}
 			}
 		}
+	}
+
+	private async findAllXmlFiles(workspacePath: string): Promise<Array<{name: string, path: string, isActive: boolean}>> {
+		const xmlFiles: Array<{name: string, path: string, isActive: boolean}> = [];
+		
+		const searchDirectory = async (dir: string): Promise<void> => {
+			try {
+				const entries = fs.readdirSync(dir, { withFileTypes: true });
+				
+				for (const entry of entries) {
+					if (entry.isFile() && entry.name.endsWith('.xml')) {
+						const fullPath = path.join(dir, entry.name);
+						xmlFiles.push({
+							name: entry.name,
+							path: fullPath,
+							isActive: fullPath === this.currentXmlFile
+						});
+					} else if (entry.isDirectory() && !entry.name.startsWith('.')) {
+						await searchDirectory(path.join(dir, entry.name));
+					}
+				}
+			} catch (error) {
+				// ディレクトリアクセスエラーは無視
+			}
+		};
+		
+		await searchDirectory(workspacePath);
+		return xmlFiles;
+	}
+
+	private generateDefaultKeys(tsvContent: string): string[] {
+		const lines = tsvContent.trim().split('\n');
+		if (lines.length === 0) {
+			return [];
+		}
+		
+		const firstLine = lines[0];
+		const columnCount = firstLine.split('\t').length;
+		const keys: string[] = [];
+		
+		for (let i = 0; i < columnCount; i++) {
+			keys.push(`col${i}`);
+		}
+		
+		return keys;
 	}
 }
 

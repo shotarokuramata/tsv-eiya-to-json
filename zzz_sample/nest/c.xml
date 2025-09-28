@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<keys>
+  <key>name_test</key>
+  <key>age_test</key>
+  <key>score_test</key>
+  <key>department_info_test</key>
+  <key>additional_data_test</key>
+  <key>nested_info_test</key>
+</keys>
