@@ -1,38 +1,59 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { parseXmlKeys, convertTsvToJson } from '../extension';
+import { convertTsvToJson } from '../extension';
+import { XmlSchemaResolver } from '../xmlSchemaResolver';
 
 suite('TSV to JSON Extension Test Suite', () => {
 	vscode.window.showInformationMessage('Start all tests.');
 
-	suite('parseXmlKeys', () => {
-		test('should parse simple XML keys', () => {
-			const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<keys>
-  <key>name</key>
-  <key>age</key>
-  <key>score</key>
-</keys>`;
-			const result = parseXmlKeys(xml);
-			assert.deepStrictEqual(result, ['name', 'age', 'score']);
+	suite('XmlSchemaResolver', () => {
+		test('should extract columns from table content', () => {
+			const tableContent = `
+				<column import="1" type="text" comment="Name field">name</column>
+				<column import="1" type="int" comment="Age field">age</column>
+				<column import="1" type="text" comment="Title field">title</column>
+			`;
+			const resolver = new XmlSchemaResolver();
+			const result = (resolver as any).extractColumnsFromTable(tableContent);
+			assert.deepStrictEqual(result, ['name', 'age', 'title']);
 		});
 
-		test('should handle empty XML', () => {
-			const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<keys>
-</keys>`;
-			const result = parseXmlKeys(xml);
-			assert.deepStrictEqual(result, []);
+		test('should find table by fileName', () => {
+			const xmlContent = `
+				<schema>
+					<table name="sample.user_data" fileName="user_data.tsv">
+						<column import="1" type="text">username</column>
+						<column import="1" type="int">user_id</column>
+					</table>
+				</schema>
+			`;
+			const resolver = new XmlSchemaResolver();
+			const result = (resolver as any).findTableByFileName(xmlContent, 'user_data.tsv');
+			assert.strictEqual(result?.name, 'sample.user_data');
+			assert.strictEqual(result?.fileName, 'user_data.tsv');
+			assert.deepStrictEqual(result?.columns, ['username', 'user_id']);
 		});
 
-		test('should handle XML with attributes', () => {
-			const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<keys>
-  <key type="string">username</key>
-  <key type="number">count</key>
-</keys>`;
-			const result = parseXmlKeys(xml);
-			assert.deepStrictEqual(result, ['username', 'count']);
+		test('should extract suffix from directory with hyphens', () => {
+			// ハイフン区切りの最後を取得するロジックをテスト
+			const testCases = [
+				{ dir: 'data-service-production', expected: 'production' },
+				{ dir: 'my-project-data-source', expected: 'source' },
+				{ dir: 'single-word', expected: 'word' },
+				{ dir: 'no-hyphen', expected: 'hyphen' }
+			];
+
+			testCases.forEach(testCase => {
+				const match = testCase.dir.match(/-([^-]+)$/);
+				const suffix = match ? match[1] : null;
+				assert.strictEqual(suffix, testCase.expected, `Failed for directory: ${testCase.dir}`);
+			});
+		});
+
+		test('should not extract suffix from directory without hyphens', () => {
+			const dirName = 'singlename';
+			const match = dirName.match(/-([^-]+)$/);
+			assert.strictEqual(match, null);
 		});
 	});
 

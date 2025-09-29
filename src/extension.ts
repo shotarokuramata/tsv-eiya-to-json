@@ -2,6 +2,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
+import { XmlSchemaResolver } from './xmlSchemaResolver';
 
 export function activate(context: vscode.ExtensionContext) {
 	console.log('Congratulations, your extension "tsv-eiya-to-json" is now active!');
@@ -63,22 +64,17 @@ export function activate(context: vscode.ExtensionContext) {
 			// キー設定ファイルを探す
 			const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 			let columnKeys: string[] = [];
-			
+
 			if (workspaceFolder) {
-				// 現在のファイル名を取得
-				const currentFileName = activeEditor.document.fileName;
-				const baseName = path.basename(currentFileName, path.extname(currentFileName));
-				
-				// 対応するXMLファイルを検索
-				const xmlFilePath = await findXmlKeysFile(workspaceFolder.uri.fsPath, baseName);
-				
-				if (xmlFilePath) {
-					try {
-						const keysContent = fs.readFileSync(xmlFilePath, 'utf-8');
-						columnKeys = parseXmlKeys(keysContent);
-					} catch (error) {
-						vscode.window.showWarningMessage(`Error reading keys file: ${error}`);
-					}
+				// 新しいXmlSchemaResolverを使用
+				const resolver = new XmlSchemaResolver();
+				const schemaResult = await resolver.resolveSchema(
+					activeEditor.document.fileName,
+					workspaceFolder.uri.fsPath
+				);
+
+				if (schemaResult?.tableSchema) {
+					columnKeys = schemaResult.tableSchema.columns;
 				}
 			}
 			
@@ -104,58 +100,6 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(disposable);
 }
 
-async function findXmlKeysFile(workspacePath: string, baseName: string): Promise<string | null> {
-	// 検索パターン: baseName.xml, baseName-keys.xml, keys-baseName.xml
-	const possibleNames = [
-		`${baseName}.xml`,
-		`${baseName}-keys.xml`,
-		`keys-${baseName}.xml`
-	];
-	
-	// ワークスペース内を再帰的に検索
-	async function searchDirectory(dir: string): Promise<string | null> {
-		try {
-			const entries = fs.readdirSync(dir, { withFileTypes: true });
-			
-			// まず現在のディレクトリで対象ファイルを検索
-			for (const name of possibleNames) {
-				const filePath = path.join(dir, name);
-				if (fs.existsSync(filePath)) {
-					return filePath;
-				}
-			}
-			
-			// サブディレクトリを検索
-			for (const entry of entries) {
-				if (entry.isDirectory() && !entry.name.startsWith('.')) {
-					const result = await searchDirectory(path.join(dir, entry.name));
-					if (result) {
-						return result;
-					}
-				}
-			}
-		} catch (error) {
-			// ディレクトリアクセスエラーは無視
-		}
-		
-		return null;
-	}
-	
-	return await searchDirectory(workspacePath);
-}
-
-export function parseXmlKeys(xmlContent: string): string[] {
-	const keys: string[] = [];
-	// 簡単なXMLパース（<key>値</key>形式を想定）
-	const keyMatches = xmlContent.match(/<key[^>]*>(.*?)<\/key>/g);
-	if (keyMatches) {
-		keyMatches.forEach(match => {
-			const value = match.replace(/<key[^>]*>(.*?)<\/key>/, '$1').trim();
-			keys.push(value);
-		});
-	}
-	return keys;
-}
 
 export function convertTsvToJson(tsvContent: string, columnKeys: string[] = []): any[] {
 	const lines = tsvContent.trim().split('\n');
@@ -242,19 +186,18 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 		// XMLキーファイルを検索
 		const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 		let columnKeys: string[] = [];
-		
+
 		if (workspaceFolder) {
-			const baseName = path.basename(document.fileName, path.extname(document.fileName));
-			const xmlFilePath = await findXmlKeysFile(workspaceFolder.uri.fsPath, baseName);
-			
-			if (xmlFilePath) {
-				try {
-					const keysContent = fs.readFileSync(xmlFilePath, 'utf-8');
-					columnKeys = parseXmlKeys(keysContent);
-					this.currentXmlFile = xmlFilePath; // 現在のXMLファイルを記録
-				} catch (error) {
-					console.error('Error reading keys file:', error);
-				}
+			// 新しいXmlSchemaResolverを使用
+			const resolver = new XmlSchemaResolver();
+			const schemaResult = await resolver.resolveSchema(
+				document.fileName,
+				workspaceFolder.uri.fsPath
+			);
+
+			if (schemaResult?.tableSchema) {
+				columnKeys = schemaResult.tableSchema.columns;
+				this.currentXmlFile = schemaResult.xmlFilePath; // 現在のXMLファイルを記録
 			}
 		}
 
@@ -293,7 +236,18 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 						// 最新データを送信
 						try {
 							const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
-							const currentKeys = this.currentXmlFile ? parseXmlKeys(fs.readFileSync(this.currentXmlFile, 'utf-8')) : [];
+							// 現在のXMLファイルからキーを取得（新しいリゾルバーを使用）
+							let currentKeys: string[] = [];
+							if (this.currentXmlFile) {
+								const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+								if (workspaceFolder) {
+									const resolver = new XmlSchemaResolver();
+									const schemaResult = await resolver.resolveSchema(document.uri.fsPath, workspaceFolder.uri.fsPath);
+									if (schemaResult?.tableSchema) {
+										currentKeys = schemaResult.tableSchema.columns;
+									}
+								}
+							}
 							const latestJsonData = convertTsvToJson(latestTsvContent, currentKeys);
 							this.originalColumnOrder = currentKeys.length > 0 ? currentKeys : this.originalColumnOrder;
 							webviewPanel.webview.postMessage({
@@ -324,7 +278,20 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 						try {
 							this.currentXmlFile = message.xmlFile || null;
 							const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
-							const newKeys = this.currentXmlFile ? parseXmlKeys(fs.readFileSync(this.currentXmlFile, 'utf-8')) : [];
+
+							// XMLマッピング変更時も新しいリゾルバーを使用
+							let newKeys: string[] = [];
+							if (this.currentXmlFile) {
+								const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
+								if (workspaceFolder) {
+									const resolver = new XmlSchemaResolver();
+									const schemaResult = await resolver.resolveSchema(document.uri.fsPath, workspaceFolder.uri.fsPath);
+									if (schemaResult?.tableSchema) {
+										newKeys = schemaResult.tableSchema.columns;
+									}
+								}
+							}
+
 							const newJsonData = convertTsvToJson(latestTsvContent, newKeys);
 							this.originalColumnOrder = newKeys.length > 0 ? newKeys : this.generateDefaultKeys(latestTsvContent);
 							webviewPanel.webview.postMessage({
@@ -354,17 +321,13 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 				let updatedColumnKeys: string[] = [];
 				
 				if (workspaceFolder) {
-					const baseName = path.basename(document.fileName, path.extname(document.fileName));
-					findXmlKeysFile(workspaceFolder.uri.fsPath, baseName).then(xmlFilePath => {
-						if (xmlFilePath) {
-							try {
-								const keysContent = fs.readFileSync(xmlFilePath, 'utf-8');
-								updatedColumnKeys = parseXmlKeys(keysContent);
-							} catch (error) {
-								console.error('Error reading keys file:', error);
-							}
+					// 新しいXmlSchemaResolverを使用
+					const resolver = new XmlSchemaResolver();
+					resolver.resolveSchema(document.fileName, workspaceFolder.uri.fsPath).then(schemaResult => {
+						if (schemaResult?.tableSchema) {
+							updatedColumnKeys = schemaResult.tableSchema.columns;
 						}
-						
+
 						// ファイルシステムから直接読み込み
 						try {
 							const latestTsvContent = fs.readFileSync(document.uri.fsPath, 'utf-8');
