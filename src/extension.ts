@@ -106,17 +106,23 @@ export function convertTsvToJson(tsvContent: string, columnKeys: string[] = []):
 	if (lines.length === 0 || (lines.length === 1 && lines[0] === '')) {
 		return [];
 	}
-	
+
+	// JSON配列のフォーマットパターンを検出
+	const hasSpacedJsonFormat = detectSpacedJsonFormat(tsvContent);
+
 	// すべての行をオブジェクトとして処理
 	const jsonData = [];
 	for (let i = 0; i < lines.length; i++) {
 		const values = lines[i].split('\t');
 		const rowObject: any = {};
-		
+
+		// フォーマット情報をメタデータとして保存
+		rowObject.__jsonFormat = { hasSpacedFormat: hasSpacedJsonFormat };
+
 		values.forEach((value, index) => {
 			const trimmedValue = value.trim();
 			let parsedValue: any = trimmedValue;
-			
+
 			// JSON文字列かどうかチェックしてパース
 			if (trimmedValue.startsWith('{') || trimmedValue.startsWith('[')) {
 				try {
@@ -125,45 +131,88 @@ export function convertTsvToJson(tsvContent: string, columnKeys: string[] = []):
 					// JSONパースに失敗した場合は文字列のまま
 					parsedValue = trimmedValue;
 				}
-			} else if (!isNaN(Number(trimmedValue)) && trimmedValue !== '') {
-				// 数値の場合は数値に変換
+			} else if (!isNaN(Number(trimmedValue)) && trimmedValue !== '' && !/^0\d/.test(trimmedValue)) {
+				// 数値の場合のみ数値に変換（0始まりの文字列は除外）
 				parsedValue = Number(trimmedValue);
 			}
-			
+
 			// キー名を決定（外部ファイルから取得、なければcol{index}）
 			const keyName = columnKeys[index] || `col${index}`;
 			rowObject[keyName] = parsedValue;
 		});
-		
+
 		jsonData.push(rowObject);
 	}
-	
+
 	return jsonData;
+}
+
+// JSON配列がスペース付きフォーマットかどうかを検出
+function detectSpacedJsonFormat(tsvContent: string): boolean {
+	const lines = tsvContent.trim().split('\n');
+	for (const line of lines) {
+		const values = line.split('\t');
+		for (const value of values) {
+			const trimmed = value.trim();
+			if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+				// JSON形式の妥当性をチェック
+				try {
+					JSON.parse(trimmed);
+					// 有効なJSONの場合のみスペース検査
+					if (trimmed.includes('": "') || trimmed.includes('", "')) {
+						return true; // スペース付きフォーマットを検出
+					}
+				} catch (e) {
+					// JSONとしてパースできない場合は無視
+					continue;
+				}
+			}
+		}
+	}
+	return false; // スペースなしフォーマット
 }
 
 function jsonToTsv(jsonData: any[], originalColumnOrder: string[]): string {
 	if (jsonData.length === 0) {
 		return '';
 	}
-	
+
+	// フォーマット情報を取得（最初の行から）
+	const useSpacedFormat = jsonData[0]?.__jsonFormat?.hasSpacedFormat || false;
+
 	const lines: string[] = [];
 	for (const row of jsonData) {
 		const values: string[] = [];
-		
+
 		// 元の列順序を保持
 		for (const key of originalColumnOrder) {
+			// メタデータはスキップ
+			if (key === '__jsonFormat') {
+				continue;
+			}
+
 			let value = row[key];
 			if (typeof value === 'object' && value !== null) {
-				value = JSON.stringify(value);
+				// フォーマットに応じてJSON文字列を生成
+				if (useSpacedFormat) {
+					// JSONキー後のコロンのみをスペース付きに変換（文字列値内のコロンは除外）
+					value = JSON.stringify(value, null, 0).replace(/,/g, ', ').replace(/":/g, '": ');
+				} else {
+					value = JSON.stringify(value);
+				}
 			} else if (typeof value === 'number') {
 				value = value.toString();
+			} else if (value === undefined || value === null) {
+				value = '';
+			} else {
+				value = String(value);
 			}
-			values.push(value || '');
+			values.push(value);
 		}
-		
+
 		lines.push(values.join('\t'));
 	}
-	
+
 	return lines.join('\n');
 }
 
@@ -209,15 +258,17 @@ class TsvJsonEditorProvider implements vscode.CustomTextEditorProvider {
 		if (columnKeys.length > 0) {
 			this.originalColumnOrder = columnKeys;
 		} else if (jsonData.length > 0) {
-			this.originalColumnOrder = Object.keys(jsonData[0]).sort((a, b) => {
-				// col0, col1... の順序を保つ
-				const aNum = a.match(/^col(\d+)$/);
-				const bNum = b.match(/^col(\d+)$/);
-				if (aNum && bNum) {
-					return parseInt(aNum[1]) - parseInt(bNum[1]);
-				}
-				return a.localeCompare(b);
-			});
+			this.originalColumnOrder = Object.keys(jsonData[0])
+				.filter(key => key !== '__jsonFormat') // メタデータを除外
+				.sort((a, b) => {
+					// col0, col1... の順序を保つ
+					const aNum = a.match(/^col(\d+)$/);
+					const bNum = b.match(/^col(\d+)$/);
+					if (aNum && bNum) {
+						return parseInt(aNum[1]) - parseInt(bNum[1]);
+					}
+					return a.localeCompare(b);
+				});
 		}
 
 		// ウェブビューのHTMLを設定
