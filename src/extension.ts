@@ -120,21 +120,24 @@ export function convertTsvToJson(tsvContent: string, columnKeys: string[] = []):
 		rowObject.__jsonFormat = { hasSpacedFormat: hasSpacedJsonFormat };
 
 		values.forEach((value, index) => {
-			const trimmedValue = value.trim();
-			let parsedValue: any = trimmedValue;
+			// JSON判定とパースのためだけにtrimした値を使う
+			const valueForCheck = value.trim();
+			let parsedValue: any = value; // 元の値を保持（文字列の場合は空白も含めて保持）
 
 			// JSON文字列かどうかチェックしてパース
-			if (trimmedValue.startsWith('{') || trimmedValue.startsWith('[')) {
+			if (valueForCheck.startsWith('{') || valueForCheck.startsWith('[')) {
 				try {
-					parsedValue = JSON.parse(trimmedValue);
+					// JSON.parseにはtrim済みの値を渡す（前後の空白があるとパースエラーになるため）
+					parsedValue = JSON.parse(valueForCheck);
 				} catch (e) {
-					// JSONパースに失敗した場合は文字列のまま
-					parsedValue = trimmedValue;
+					// JSONパースに失敗した場合は元の値のまま
+					parsedValue = value;
 				}
-			} else if (!isNaN(Number(trimmedValue)) && trimmedValue !== '' && !/^0\d/.test(trimmedValue)) {
+			} else if (!isNaN(Number(valueForCheck)) && valueForCheck !== '' && !/^0\d/.test(valueForCheck)) {
 				// 数値の場合のみ数値に変換（0始まりの文字列は除外）
-				parsedValue = Number(trimmedValue);
+				parsedValue = Number(valueForCheck);
 			}
+			// それ以外（通常の文字列）は元の値（trim前）をそのまま使う
 
 			// キー名を決定（外部ファイルから取得、なければcol{index}）
 			const keyName = columnKeys[index] || `col${index}`;
@@ -195,8 +198,11 @@ function jsonToTsv(jsonData: any[], originalColumnOrder: string[]): string {
 			if (typeof value === 'object' && value !== null) {
 				// フォーマットに応じてJSON文字列を生成
 				if (useSpacedFormat) {
-					// JSONキー後のコロンのみをスペース付きに変換（文字列値内のコロンは除外）
-					value = JSON.stringify(value, null, 0).replace(/,/g, ', ').replace(/":/g, '": ');
+					// 文字列内のカンマは保護しつつ、JSON構造のカンマとコロンにスペースを追加
+					value = JSON.stringify(value, null, 0)
+						.replace(/":(?! )/g, '": ')  // コロンの後にスペース追加（既にある場合は除外）
+						.replace(/,"/g, ', "')  // プロパティキーの前のカンマにスペース追加
+						.replace(/,\{/g, ', {');  // オブジェクトの前のカンマにスペース追加（配列内オブジェクト用）
 				} else {
 					value = JSON.stringify(value);
 				}
