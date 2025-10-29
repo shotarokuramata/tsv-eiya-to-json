@@ -1,16 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-
-export interface TableSchema {
-	name: string;
-	fileName: string;
-	columns: string[];
-}
-
-export interface SchemaResolverResult {
-	xmlFilePath: string;
-	tableSchema: TableSchema | null;
-}
+import { TableSchema, SchemaResolverResult } from './types';
 
 /**
  * TSVファイルに対応するXMLスキーマとテーブル定義を発見する

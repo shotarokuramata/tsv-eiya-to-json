@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { convertTsvToJson } from '../extension';
+import { convertTsvToJson } from '../converter';
 import { XmlSchemaResolver } from '../xmlSchemaResolver';
 
 suite('TSV to JSON Extension Test Suite', () => {
@@ -62,7 +62,7 @@ suite('TSV to JSON Extension Test Suite', () => {
 			const tsv = 'John\t25\t100';
 			const result = convertTsvToJson(tsv);
 			assert.deepStrictEqual(result, [
-				{ col0: 'John', col1: 25, col2: 100 }
+				{ col0: 'John', col1: 25, col2: 100, __jsonFormat: { hasSpacedFormat: false } }
 			]);
 		});
 
@@ -71,7 +71,7 @@ suite('TSV to JSON Extension Test Suite', () => {
 			const keys = ['name', 'age', 'score'];
 			const result = convertTsvToJson(tsv, keys);
 			assert.deepStrictEqual(result, [
-				{ name: 'John', age: 25, score: 100 }
+				{ name: 'John', age: 25, score: 100, __jsonFormat: { hasSpacedFormat: false } }
 			]);
 		});
 
@@ -80,8 +80,8 @@ suite('TSV to JSON Extension Test Suite', () => {
 			const keys = ['name', 'age', 'score'];
 			const result = convertTsvToJson(tsv, keys);
 			assert.deepStrictEqual(result, [
-				{ name: 'John', age: 25, score: 100 },
-				{ name: 'Jane', age: 30, score: 95 }
+				{ name: 'John', age: 25, score: 100, __jsonFormat: { hasSpacedFormat: false } },
+				{ name: 'Jane', age: 30, score: 95, __jsonFormat: { hasSpacedFormat: false } }
 			]);
 		});
 
@@ -90,10 +90,11 @@ suite('TSV to JSON Extension Test Suite', () => {
 			const keys = ['name', 'age', 'info'];
 			const result = convertTsvToJson(tsv, keys);
 			assert.deepStrictEqual(result, [
-				{ 
-					name: 'John', 
-					age: 25, 
-					info: { department: 'engineering', level: 'senior' }
+				{
+					name: 'John',
+					age: 25,
+					info: { department: 'engineering', level: 'senior' },
+					__jsonFormat: { hasSpacedFormat: false }
 				}
 			]);
 		});
@@ -109,7 +110,7 @@ suite('TSV to JSON Extension Test Suite', () => {
 			const keys = ['name', 'age'];
 			const result = convertTsvToJson(tsv, keys);
 			assert.deepStrictEqual(result, [
-				{ name: 'John', age: 25, col2: 100, col3: 'extra' }
+				{ name: 'John', age: 25, col2: 100, col3: 'extra', __jsonFormat: { hasSpacedFormat: false } }
 			]);
 		});
 	});
