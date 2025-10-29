@@ -17,3 +17,12 @@ export { TsvJsonEditorProvider } from './editorProvider';
 
 // WebViewコンテンツ生成のエクスポート
 export { getHtmlForWebview } from './webviewContent';
+
+// プロバイダー登録関数のエクスポート
+export { registerCustomEditorProvider } from './providers';
+
+// コマンド登録関数のエクスポート
+export {
+	registerOpenJsonEditorCommand,
+	registerConvertTsvToJsonCommand
+} from './commands';
